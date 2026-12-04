@@ -1105,7 +1105,6 @@ function createDOMPurify() {
 	const currentScript = originalDocument.currentScript;
 	const HTMLTemplateElement = window.HTMLTemplateElement, Node = window.Node, Element = window.Element, NodeFilter = window.NodeFilter, DOMParser = window.DOMParser, MutationObserver = window.MutationObserver, trustedTypes = window.trustedTypes;
 	const ElementPrototype = Element.prototype;
-	const cloneNode = lookupGetter(ElementPrototype, "cloneNode");
 	const remove = lookupGetter(ElementPrototype, "remove");
 	const removeChild = lookupGetter(ElementPrototype, "removeChild");
 	const removeAttributeNode = lookupGetter(ElementPrototype, "removeAttributeNode");
@@ -2100,10 +2099,11 @@ function createDOMPurify() {
 	* @param currentNode the node to inspect
 	* @param tagName the node's transformCaseFunc'd tag name
 	* @param nodeType the node's type, read through the cached getter
+	* @param root the current walk root
 	* @return true if the node must be removed
 	*/
-	const _isUnsafeNode = function _isUnsafeNode(currentNode, tagName, nodeType) {
-		if (SAFE_FOR_XML && nodeType === NODE_TYPE.element && currentNode.hasChildNodes() && !_isNode(currentNode.firstElementChild) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.textContent) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.innerHTML)) return true;
+	const _isUnsafeNode = function _isUnsafeNode(currentNode, tagName, nodeType, root) {
+		if (SAFE_FOR_XML && nodeType === NODE_TYPE.element && !(tagName === "body" && getParentNode(currentNode) === root) && currentNode.hasChildNodes() && !_isNode(currentNode.firstElementChild) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.textContent) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.innerHTML)) return true;
 		if (SAFE_FOR_XML && nodeType === NODE_TYPE.element && _isMalformedElement(currentNode, tagName)) return true;
 		if (nodeType === NODE_TYPE.processingInstruction) return true;
 		if (SAFE_FOR_XML && nodeType === NODE_TYPE.comment && regExpTest(COMMENT_UNSAFE, currentNode.data)) return true;
@@ -2143,12 +2143,9 @@ function createDOMPurify() {
 		if (KEEP_CONTENT && !FORBID_CONTENTS[tagName] && !FORBID_CONTENTS[stringToLowerCase(tagName)]) {
 			const parentNode = getParentNode(currentNode);
 			const childNodes = getChildNodes(currentNode);
-			if (childNodes && parentNode) {
+			if (childNodes && parentNode && currentNode !== root) {
 				const childCount = childNodes.length;
-				for (let i = childCount - 1; i >= 0; --i) {
-					const hoisted = currentNode === root ? cloneNode(childNodes[i], true) : childNodes[i];
-					parentNode.insertBefore(hoisted, getNextSibling(currentNode));
-				}
+				for (let i = childCount - 1; i >= 0; --i) parentNode.insertBefore(childNodes[i], getNextSibling(currentNode));
 			}
 		}
 		_forceRemove(currentNode);
@@ -2210,7 +2207,7 @@ function createDOMPurify() {
 			allowedTags: ALLOWED_TAGS
 		});
 		if (_handleHookDetachedNode(currentNode, root)) return true;
-		if (_isUnsafeNode(currentNode, tagName, nodeType)) {
+		if (_isUnsafeNode(currentNode, tagName, nodeType, root)) {
 			_forceRemove(currentNode);
 			return true;
 		}
@@ -2529,10 +2526,16 @@ function createDOMPurify() {
 			IN_PLACE_RETURNS = mapCreate();
 		} else if (_isNode(dirty)) {
 			body = _initDocument("<!---->");
-			importedNode = body.ownerDocument.importNode(dirty, true);
-			if (importedNode.nodeType === NODE_TYPE.element && importedNode.nodeName === "BODY") body = importedNode;
-			else if (importedNode.nodeName === "HTML") body = importedNode;
-			else body.appendChild(importedNode);
+			const scratchDocument = body.ownerDocument;
+			importedNode = scratchDocument.importNode(dirty, true);
+			const isHtmlElement = importedNode.nodeType === NODE_TYPE.element && _readNamespaceURI(importedNode) === HTML_NAMESPACE;
+			if (isHtmlElement && scratchDocument.body && importedNode.nodeName === "BODY") {
+				scratchDocument.documentElement.replaceChild(importedNode, scratchDocument.body);
+				body = importedNode;
+			} else if (isHtmlElement && importedNode.nodeName === "HTML") {
+				scratchDocument.replaceChild(importedNode, scratchDocument.documentElement);
+				body = importedNode;
+			} else body.appendChild(importedNode);
 			_sanitizeAttachedShadowRoots(body);
 		} else {
 			if (!RETURN_DOM && !SAFE_FOR_TEMPLATES && !WHOLE_DOCUMENT && dirty.indexOf("<") === -1) return _signOutput(dirty);
